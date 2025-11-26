@@ -1,0 +1,151 @@
+;
+; PIO State Machine for Stepper Motor Control
+; Features:
+; - Steps motor at configurable frequency
+; - Maintains step count accessible via Y register
+; - Frequency and direction controlled via OSR
+; - Generates step pulse on GPIO
+; - Direction control via side-set pin (from bit 31 of OSR)
+; - Uses two separate loops to maintain direction state via PC
+;
+; OSR format:
+; - Bits 0-30: Delay multiplier
+; - Bit 31: Direction (0 = forward, 1 = reverse)
+;
+
+.program stepper
+.side_set 1            ; Side-set for direction pin
+
+.wrap_target
+
+; Forward direction loop (DIR = 1)  
+forward_start: 
+    set x, 20 side 1
+forward_delay_loop:
+    jmp x--, forward_delay_loop side 1
+    mov x, osr side 1 ; remember direction is 1
+forward_loop:
+    pull noblock  side 1      ; Check for new delay+direction value (non-blocking)
+    mov x, osr    side 1
+    jmp !x reverse_start side 1
+step_pulse_fwd:
+    set pins, 1   side 1     ; Set STEP pin HIGH, DIR = 0 (forward)
+    mov isr, y    side 1           ; Copy step count to ISR
+    mov y, ~y     side 1           ; Increment Y register (step counter)
+    jmp y-- postdec_fwd     side 1           ; by doing double inversion
+postdec_fwd:
+    mov y, ~y     side 1
+    push noblock  side 1           ; Push step count to FIFO
+    set pins, 0   side 1
+    nop           side 1
+    
+    jmp forward_loop side 1                    ; Loop back to check for new config
+
+; Reverse direction loop (DIR = 0)
+reverse_start:
+    set x, 20    side 0     ; Dummy instruction to set side-set to 0
+reverse_delay_loop:
+    jmp x-- reverse_delay_loop side 0
+    mov x, osr side 0 ; remember direction is 0
+reverse_loop:
+    pull noblock  side 0     ; Check for new delay+direction value (non-blocking)
+    mov x, osr    side 0     ; keep remember
+    jmp !x step_pulse_rev  side 0
+    jmp forward_start side 0
+step_pulse_rev:
+    set pins, 1   side 0     ; Set STEP pin HIGH, DIR = 1 (reverse)
+    mov isr, y    side 0           ; Copy step count to ISR
+    nop            side 0
+    jmp y-- postdec      side 0
+postdec:
+    nop           side 0
+    push noblock  side 0           ; Push step count to FIFO
+    set pins, 0   side 0     ; Set STEP pin LOW
+    nop           side 0
+    
+    jmp reverse_loop side 0
+
+.wrap
+
+
+% c-sdk {
+static inline void stepper_program_init(PIO pio, uint sm, uint offset, uint step_pin, uint dir_pin, float freq_hz) {
+    // Get default config
+    pio_sm_config c = stepper_program_get_default_config(offset);
+    
+    // Configure STEP pin as output
+    pio_gpio_init(pio, step_pin);
+    pio_sm_set_consecutive_pindirs(pio, sm, step_pin, 1, true);
+    
+    // Configure DIR pin as output (side-set)
+    pio_gpio_init(pio, dir_pin);
+    pio_sm_set_consecutive_pindirs(pio, sm, dir_pin, 1, true);
+    
+    // Map SET pins to step_pin
+    sm_config_set_set_pins(&c, step_pin, 1);
+    
+    // Map side-set pins to dir_pin
+    sm_config_set_sideset_pins(&c, dir_pin);
+    
+    // Set clock divider for base frequency
+    // The actual step frequency will be: (system_clock / clkdiv) / (2 * (delay_value + 1))
+    float clkdiv = clock_get_hz(clk_sys) / (freq_hz * 100.0f); // Base divider
+    sm_config_set_clkdiv(&c, clkdiv);
+    
+    // Initialize state machine
+    pio_sm_init(pio, sm, offset, &c);
+    
+    // Clear Y register (step counter)
+    pio_sm_exec(pio, sm, pio_encode_set(pio_y, 0));
+    
+    // Set initial delay value with direction
+    pio_sm_put_blocking(pio, sm, 1);
+    
+    // Enable state machine
+    pio_sm_set_enabled(pio, sm, true);
+}
+
+// Function to update step frequency and direction
+// direction: false = forward (1), true = reverse (0)
+static inline void stepper_set_params(PIO pio, uint sm, bool direction) {
+    // Non-blocking write to FIFO
+    // Pack direction in bit 31, delay in bits 0-30
+    // Higher delay values = slower stepping
+    //while (pio_sm_is_tx_fifo_full(pio, sm));
+    pio_sm_put(pio, sm, direction ? 1 : 0);
+}
+
+// TODO: switch this to using integer math versions of set divider
+static inline void stepper_set_freq(PIO pio, uint sm, uint32_t freq_hz) {
+    float clkdiv = clock_get_hz(clk_sys) / (freq_hz * 12.0f); // Base divider
+    printf(" actual clk div %f -- freq_hz %u\n", clkdiv, freq_hz);
+    pio_sm_set_clkdiv(pio, sm,clkdiv);
+}
+
+
+
+// Function to read step count (blocking version)
+static inline int32_t stepper_get_step_count_blocking(PIO pio, uint sm) {
+    // Wait for step count from RX FIFO
+    // return pio_sm_get_blocking(pio, sm);
+
+    uint ret;
+    int n;
+
+    // if the FIFO has N entries, we fetch them to drain the FIFO,
+    // plus one entry which will be guaranteed to not be stale
+    n = pio_sm_get_rx_fifo_level(pio, sm) + 1;
+    while (n > 0) {
+        ret = pio_sm_get_blocking(pio, sm);
+        n--;
+    }
+    static_assert(sizeof(ret) == sizeof(int32_t), "size mismatch");
+    return *(int32_t*)(&ret);
+
+}
+
+// Function to reset step count
+static inline void stepper_reset_count(PIO pio, uint sm) {
+    pio_sm_exec(pio, sm, pio_encode_set(pio_y, 0));
+}
+%}
