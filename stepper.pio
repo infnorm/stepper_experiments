@@ -140,9 +140,9 @@ static inline void stepper_set_params(PIO pio, uint sm, uint32_t freq_hz, int di
         directions[sm] = direction;
         // Must stop motor for direction to happen!
         pio_sm_put(pio, sm, 0);
-        pio_sm_set_clkdiv(pio, sm, clkdiv);
     }
     // Now set clk divider and restart motor.
+    pio_sm_set_clkdiv(pio, sm, clkdiv);
     pio_sm_put(pio, sm, (i_delay << 1)  | direction);
 }
 
