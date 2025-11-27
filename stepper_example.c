@@ -40,7 +40,7 @@ int main() {
     //stepper_set_params(pio0, sm, 0.5);
     int freq = 500;
     int delay = 0;
-    stepper_set_freq(pio0, sm, freq, 1);
+    //stepper_set_freq(pio0, sm, freq, 1);
 
     int32_t last_count = 0;
     uint64_t last_timestamp_us = 0;
@@ -49,7 +49,7 @@ int main() {
         int c = getchar_timeout_us(100);
         if(c != PICO_ERROR_TIMEOUT) {
             if(c=='0') {
-                stepper_set_delay(pio0, sm, 0, 0);
+                freq = 0;
                 printf("Stopping stepping.\n");
                 continue;
             }
@@ -61,14 +61,12 @@ int main() {
             else if (c=='D') delay -= 1;
             else if (c=='f') {
                 current_direction = 1;
-                stepper_set_delay(pio0, sm, 0, 0);
             }
             else if (c=='r') {
                 current_direction = 0;
-                stepper_set_delay(pio0, sm, 0, 0);
             }
             if(freq < 1) freq = 1;
-            stepper_set_freq(pio0, sm, freq, current_direction);
+            stepper_set_params(pio0, sm, freq, current_direction);
         }
 
         if(loop_count % 10000 == 0) {

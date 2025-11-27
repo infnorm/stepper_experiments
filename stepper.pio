@@ -69,6 +69,9 @@ stop:
 
 % c-sdk {
 #include <stdio.h>
+#include <math.h>
+
+static int directions[4] = {0,0,0,0};
 
 static inline void stepper_program_init(PIO pio, uint sm, uint offset, uint step_pin, uint dir_pin, float freq_hz) {
     // Get default config
@@ -111,32 +114,16 @@ static inline void stepper_program_init(PIO pio, uint sm, uint offset, uint step
     pio_sm_set_enabled(pio, sm, true);
 }
 
-// Function to update step frequency and direction
-// direction: false = forward (1), true = reverse (0)
-/*
-static inline void stepper_set_params(PIO pio, uint sm, bool direction) {
-    // Non-blocking write to FIFO
-    // Pack direction in bit 31, delay in bits 0-30
-    // Higher delay values = slower stepping
-    //while (pio_sm_is_tx_fifo_full(pio, sm));
-    pio_sm_put(pio, sm, direction ? 1 : 0);
-}*/
-
-static inline void stepper_set_delay(PIO pio, uint sm,  int direction, int delay) {
-    // Non-blocking write to FIFO
-    // Pack direction in bit 31, delay in bits 0-30
-    // Higher delay values = slower stepping
-    //while (pio_sm_is_tx_fifo_full(pio, sm));
-    //pio_sm_put(pio, sm, (delay<<1) | ((direction ? 1 : 0)<<31));
-    int dir_int = (direction ? 1 : 0);
-    uint32_t control_word = (dir_int) | (delay<<1);
-    printf("Control word %d\n", control_word);
-    pio_sm_put(pio, sm,  control_word);
-}
-
 
 // TODO: switch this to using integer math versions of set divider
-static inline void stepper_set_freq(PIO pio, uint sm, uint32_t freq_hz, int direction) {
+static inline void stepper_set_params(PIO pio, uint sm, uint32_t freq_hz, int direction) {
+    if(freq_hz == 0) {
+        // Special case: stop motor
+        pio_sm_put(pio, sm, 0);
+        return;
+    }
+
+    // Compute frequencies
     float clkdiv = 0.;
     if(freq_hz < 62000) {
         // 125 khz
@@ -147,10 +134,16 @@ static inline void stepper_set_freq(PIO pio, uint sm, uint32_t freq_hz, int dire
     float delay = clock_get_hz(clk_sys) /  (clkdiv * freq_hz ) - 15.f;
     int i_delay = (int)round(delay);
     if(i_delay < 1) delay = 1;
-    pio_sm_set_clkdiv(pio, sm, clkdiv);
-    stepper_set_delay(pio, sm, direction, delay);
     //printf("  Setting frequency to %f with divider %f and delay %f", freq_hz, clkdiv, delay);
-        
+
+    if(direction != directions[sm]) {
+        directions[sm] = direction;
+        // Must stop motor for direction to happen!
+        pio_sm_put(pio, sm, 0);
+        pio_sm_set_clkdiv(pio, sm, clkdiv);
+    }
+    // Now set clk divider and restart motor.
+    pio_sm_put(pio, sm, (i_delay << 1)  | direction);
 }
 
 
