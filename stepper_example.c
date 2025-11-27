@@ -18,9 +18,17 @@
 // PIO instance
 
 int main() {
+    //uart_init(uart0, 9600);
+    //gpio_set_function(0, GPIO_FUNC_UART); // TX
+    //gpio_set_function(1, GPIO_FUNC_UART); // RX
+    setup_default_uart(); // uart0, 9600);
     // Initialize stdio for debugging
     stdio_init_all();
     
+    while (true) {
+        printf("HELLO\n");
+    }
+
     // Load PIO program
     uint offset = pio_add_program(pio0, &stepper_program);
     
@@ -41,9 +49,7 @@ int main() {
     int freq = 500;
     int delay = 0;
     stepper_set_freq(pio0, sm, freq);
-    //while (true) {
-        //printf("HELLO\n");
-    //}
+
     while (true) {
         int c = getchar_timeout_us(100);
         if(c != PICO_ERROR_TIMEOUT) {
