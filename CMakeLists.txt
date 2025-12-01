@@ -13,12 +13,11 @@ pico_sdk_init()
 # Add executable
 add_executable(stepper_example
     stepper_example.c
+    stepgen.cpp
 )
 
 # Generate PIO header
 pico_generate_pio_header(stepper_example ${CMAKE_CURRENT_LIST_DIR}/stepper.pio)
-
-
 
 
 # Link libraries
