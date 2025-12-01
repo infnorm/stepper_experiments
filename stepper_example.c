@@ -77,7 +77,7 @@ int main() {
             stepgen_set_frequency(0, freqs[0], directions[0]);
         }
 
-        if(loop_count % 1000 == 0) {
+        if(loop_count % 10 == 0) {
             printf("Trying to read...\n");
             uint64_t current_timestamp_us = time_us_64();
             for(int k=0;k<4;k++) {

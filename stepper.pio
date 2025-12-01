@@ -124,7 +124,7 @@ static inline void stepper_set_params(PIO pio, uint sm, uint32_t freq_hz, int di
         // Special case: stop motor
         pio_sm_put_blocking(pio, sm, 0);
         pio_sm_set_clkdiv(pio, sm, 128);
-        printf("STOPPING!");
+        //printf("STOPPING!");
         return;
     }
 

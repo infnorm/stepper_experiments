@@ -1,0 +1,46 @@
+digraph G {
+    PIO -> PIO_stopping [label="newdir != olddir or freq < lowset"]
+    PIO -> PIO [label="freq >= lowset"]
+    PIO_stopping -> PIO_stopping [label="fifo non-empty"]
+    PIO_stopping -> DIR_CHANGE [label="fifo empty, newdir!=olddir"]
+    PIO_stopping -> SOFT [label="fifo empty"]
+    DIR_CHANGE -> SOFT [label="freq <= highset"]
+    DIR_CHANGE -> PIO [label="freq > highset"]
+    SOFT -> SOFT [label="freq <= highset"]
+    SOFT -> PIO [label="freq > highset"]
+    SOFT -> DIR_CHANGE [label="olddir != newdir"]
+}
+
+
+      freq > highset
+  ┌─────────────────────────┐
+  │                         ▼
+  │      freq >= lowset   ┌────────────────────────────────────┐
+  │    ┌───────────────── │                                    │
+  │    │                  │                PIO                 │
+  │    └────────────────▶│                                    │ ◀┐
+  │                       └────────────────────────────────────┘  │
+  │                         │                                     │
+  │                         │ newdir != olddir or freq < lowset   │ freq > highset
+  │                         ▼                                     │
+  │      fifo non-empty   ┌────────────────────────────────────┐  │
+  │    ┌───────────────── │                                    │  │
+  │    │                  │            PIO_stopping            │  │
+  │    └────────────────▶                                     │ ─┼──────────────────┐
+  │                       └────────────────────────────────────┘  │                  │
+  │                         │                                     │                  │
+  │                         │ fifo empty, newdir!=olddir          │                  │
+  │                         ▼                                     │                  │
+  │                       ┌────────────────────────────────────┐  │                  │
+  │    ┌───────────────── │             DIR_CHANGE             │ ─┘                  │
+  │    │                  └────────────────────────────────────┘                     │
+  │    │                    ▲                                                        │
+  │    │ freq <= highset    │ olddir != newdir                                       │ fifo empty
+  │    │                    │                                                        ▼
+  │    │                  ┌──────────────────────────────────────────────────────────────────────┐   freq <= highset
+  │    │                  │                                                                      │ ──────────────────┐
+  │    │                  │                                 SOFT                                 │                   │
+  │    └────────────────▶│                                                                      │ ◀─────────────────┘
+  │                       └──────────────────────────────────────────────────────────────────────┘
+  │                         │
+  └─────────────────────────┘

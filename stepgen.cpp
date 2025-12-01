@@ -34,7 +34,6 @@ const char* state_to_name(State state) {
     switch(state) {
         case State::DIRECTION_CHANGE: return "DIRECTION_CHANGE";
         case State::SOFTWARE: return "SOFTWARE";
-        case State::PIO_STARTING: return "PIO_STARTING";
         case State::PIO: return "PIO";
     }
     return "UNKNOWN";
@@ -43,6 +42,7 @@ const char* state_to_name(State state) {
 State state[max_steppers];
 int sm[max_steppers];
 int desired_frequencies[max_steppers];
+int current_frequencies[max_steppers];
 int desired_directions[max_steppers];
 int error_accumulators[max_steppers];
 int stepper_counters[max_steppers];
@@ -79,8 +79,10 @@ void stepgen_init() {
         sm[k] = pio_claim_unused_sm(pio0, true);
         stepper_counters[k] = 0;
         current_directions[k] = 0;
+        current_frequencies[k] = 0;
         desired_frequencies[k] = 0;
         desired_directions[k] = 0;
+        error_accumulators[k] = 0;
         state[k] = State::SOFTWARE;
         
         //gpio_set_dir(step_pins[k], GPIO_OUT);
@@ -90,7 +92,7 @@ void stepgen_init() {
     // Setup a timer interrupt that calls update() at cpu_update_rate
     // Using hardware alarm for periodic interrupt
     /**/
-    add_repeating_timer_us(50, [](struct repeating_timer *t) -> bool {
+    add_repeating_timer_us(-75, [](struct repeating_timer *t) -> bool {
         stepgen_update();
         return true; // Keep repeating
     }, NULL, &update_timer);
@@ -122,9 +124,11 @@ void stepgen_update() {
     uint64_t current_timestamp_us = time_us_64();
     int64_t duration =  current_timestamp_us - last_timestamp_us;
     int64_t actual_update_rate = 1000000 / duration;
+    /*
     if(actual_update_rate > cpu_update_rate * 2) {
         printf("Warning: stepgen_update took too long: %dus\n", duration);
     }
+        */
     //printf("act last %llu now %llu update rate %llu Hz duration %lld\n", last_timestamp_us, current_timestamp_us, actual_update_rate, duration);
     // printf("act last %llu now %llu \n", last_timestamp_us, current_timestamp_us);
     last_timestamp_us = current_timestamp_us;
@@ -136,9 +140,10 @@ void stepgen_update() {
             case State::DIRECTION_CHANGE: {
                 // TODO: make sure direction change happens cleanly
                 current_directions[k] = desired_directions[k];
+                pio_sm_exec(pio0, sm[k], pio_encode_set(pio_pins, current_directions[k]));
                 if(desired_frequencies[k] >= cpu_threshold_high) {
                     // Switch to PIO
-                    state[k] = State::PIO_STARTING;
+                    state[k] = State::PIO;
                 } else {
                     state[k] = State::SOFTWARE;
                 }
@@ -156,36 +161,30 @@ void stepgen_update() {
                 } else {
                     // Bresenham-style step generation
                     // Accumulate error based on desired frequency
-                    
                     // When accumulated error exceeds threshold, generate a step
-                    if(error_accumulators[k] > 0) {
-                        error_accumulators[k] -= 2* actual_update_rate;
-                        
-                        //gpio_put(step_pins[k], 1);
-                        pio_sm_exec(pio0, sm[k], pio_encode_nop() |  pio_encode_sideset_opt (1,1));
-                        stepper_counters[k]++;
-                     }
-                    error_accumulators[k] += 2*desired_frequencies[k];
+                    if(current_directions[k] == 1) { // Forward
+                        if(error_accumulators[k] > 0) {
+                            error_accumulators[k] -= 2* actual_update_rate;
+                            pio_sm_exec(pio0, sm[k], pio_encode_nop() |  pio_encode_sideset_opt (1,1));
+                            stepper_counters[k]++;
+                        } 
+                        error_accumulators[k] += 2*desired_frequencies[k];
+                    } else {
+                        if(error_accumulators[k] < 0) { // Reverse
+                            error_accumulators[k] += 2* actual_update_rate;
+                            pio_sm_exec(pio0, sm[k], pio_encode_nop() |  pio_encode_sideset_opt (1,1));
+                            stepper_counters[k]--;
+                        } 
+                        error_accumulators[k] -= 2*desired_frequencies[k];
+                    }
                 }
             }
             break;
-            case State::PIO_STARTING: {
-                gpio_set_dir(step_pins[k], false);
-                if(desired_frequencies[k] < cpu_threshold_low || desired_directions[k] != current_directions[k]) {
-                    state[k] = State::SOFTWARE;
-                } else {
-                    //pio_sm_set_pindirs_with_mask(pio0, sm[k], 1 << step_pins[k], 1 << step_pins[k]);
-                    //stepper_set_params(pio0, sm[k], desired_frequencies[k], desired_directions[k]);
-                    state[k] = State::PIO;
-                }
-            }
             case State::PIO_STOPPING: {
                 if(pio_sm_get_tx_fifo_level (pio0, sm[k]) == 0) {
+                    // Fifo is clear, which means the stop has been processed.
                     state[k] = desired_directions[k] != current_directions[k] ? State::DIRECTION_CHANGE : State::SOFTWARE;
-                    // set step pin to input
-                    //pio_sm_set_pindirs_with_mask(pio0, sm[k], 0, 1 << step_pins[k]);
-                    //hw_set_bits(&pio0->input_sync_bypass, 1 << step_pins[k]);
-                    //gpio_set_dir(step_pins[k], true);
+                    current_frequencies[k] = 0;
                 } else {
                     state[k] = State::PIO_STOPPING;
                 }
@@ -199,7 +198,10 @@ void stepgen_update() {
                     state[k] = State::PIO_STOPPING;
                 } else {
                     // Update frequency/direction in PIO
-                    stepper_set_params(pio0, sm[k], desired_frequencies[k], desired_directions[k]);
+                    if(current_frequencies[k] != desired_frequencies[k]) {
+                        stepper_set_params(pio0, sm[k], desired_frequencies[k], desired_directions[k]);
+                        current_frequencies[k] = desired_frequencies[k];
+                    }
                 }
             }
             break;
@@ -208,7 +210,7 @@ void stepgen_update() {
         }
         //printf("Stepgen update loop %d state %s freq %d dir %d\n", k, state_to_name(state[k]), desired_frequencies[k], desired_directions[k]);
     } // for loop
-    busy_wait_us(10);;
+    busy_wait_us(5);
     for(int k=0;k<max_steppers;k++) {
         if(state[k] == State::SOFTWARE) {
             pio_sm_exec(pio0, sm[k], pio_encode_nop() |  pio_encode_sideset_opt (1,0));
