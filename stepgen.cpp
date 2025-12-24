@@ -14,7 +14,6 @@ enum class State {
 constexpr int max_steppers = 4;
 constexpr int cpu_threshold_low = 1000;
 constexpr int cpu_threshold_high = 2000;
-constexpr int cpu_update_rate = 20000; // 1 MHz update rate for software stepping
 
 #define STEP_PIN 2       // GPIO pin for STEP signal
 #define DIR_PIN 3        // GPIO pin for DIR signal (controlled by PIO side-set)

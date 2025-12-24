@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.13)
 
 # Include the Pico SDK
-include($ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake)
+include($ENV{PICO_SDK_PATH}/../external/pico_sdk_import.cmake)
 
 project(stepper C CXX ASM)
 set(CMAKE_C_STANDARD 11)
