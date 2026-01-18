@@ -29,8 +29,11 @@ int main() {
 
 
     // Setup serial port
-    setup_default_uart(); // uart0, 9600);
-    uart_init(uart0, 115200);
+    //setup_default_uart(); // uart0, 9600);
+    stdio_uart_init_full(uart1, 115200, 20, 21);//   uart_inst_t *uart, uint baud_rate, int tx_pin, int rx_pin);
+
+
+    //uart_init(uart0, 115200);
 
     stepgen_init();
 
