@@ -8,9 +8,21 @@
 #include "pico/stdlib.h"
 #include "hardware/pio.h"
 #include "hardware/clocks.h"
+#include "pico/multicore.h"
 #include "stepgen.h"
 //#include "stepper.pio.h"
 #include <stdio.h>
+
+
+#include "port_common.h"
+#include "wizchip_conf.h"
+#include "wizchip_spi.h"
+
+#include "socket.h"
+#include "wizchip_conf.h"
+
+//#include "loopback.h"
+
 
 // Pin definitions
 // #define STEP_PIN 2       // GPIO pin for STEP signal
@@ -23,6 +35,196 @@
 // #define DIR4_PIN 9        // GPIO pin for DIR signal (controlled by PIO side-set)
 
 // PIO instance
+ 
+/* Socket & PORT */
+#define SOCKET_LOOPBACK 0
+#define PORT_LOOPBACK 5000
+#define ETHERNET_BUF_MAX_SIZE (1024 * 2)
+#define DATA_BUF_SIZE			2048
+
+static uint8_t g_ethernet_buf[ETHERNET_BUF_MAX_SIZE] = {
+    0,
+};
+
+static wiz_NetInfo g_net_info = {
+    .mac = {0x00, 0x08, 0xDC, 0x12, 0x34, 0x56}, // MAC address
+    .ip = {10, 10, 10, 11},                     // IP address
+    .sn = {255, 255, 255, 0},                    // Subnet Mask
+    .gw = {10, 10, 10, 1},                     // Gateway
+    .dns = {8, 8, 8, 8},                         // DNS server
+};
+
+#define MAX_STEPGEN (4)
+
+typedef enum {
+    CMD_REQUEST_SEND=0xfa0001fa,
+    CMD_REQUEST_RECV=0xfa0002fa,
+} PacketCmd;
+
+typedef enum {
+    RESPONSE_DATA=0xaf0001af,
+    RESPONSE_ACK=0xaf0002af,
+    RESPONSE_ESTOP=0xaf0003af,
+} ResponseCode;
+
+typedef struct  {
+    int32_t cmd; // PacketCmd
+    uint32_t seq;
+    int32_t frequency[MAX_STEPGEN];
+    uint32_t outputs;
+} SendPacketRequest;
+
+typedef struct {
+    int32_t response; // ResponseCode
+} SendPacketResponse;
+
+typedef struct {
+    int32_t cmd; // PacketCmd
+    uint32_t seq;
+} RecvPacketRequest;
+
+typedef struct {
+    int32_t response; // ResponseCode
+    int32_t position_feedback[MAX_STEPGEN];
+    uint32_t inputs;
+} RecvPacketResponse;
+
+static char txbuf[1024];
+static int sends = 0;
+static int errors = 0;
+static uint32_t last_seq  =0;
+
+int32_t loopback_udps(uint8_t socket_number, uint8_t* rxbuf, uint16_t port) {
+    int32_t  ret;
+    uint16_t size, sentsize;
+    uint8_t  destip[4];
+    uint16_t destport;
+    
+    switch (getSn_SR(socket_number)) {
+    case SOCK_UDP :
+        if ((size = getSn_RX_RSR(socket_number)) > 0) {
+            //printf("TRRYING TO read! size is \n", size);
+            if (size > DATA_BUF_SIZE) {
+                size = DATA_BUF_SIZE;
+            }
+            ret = recvfrom(socket_number, rxbuf, size, destip, (uint16_t*)&destport);
+            if (ret <= 0) {
+                return ret;
+            }
+            // printf("recvfrom %d\n", ret);
+            int32_t cmd = *((int32_t*)rxbuf);
+            uint16_t size = 0;
+            switch(cmd) {
+                case CMD_REQUEST_SEND: {
+                    //printf("send\n");
+                    SendPacketRequest* req = (SendPacketRequest*)rxbuf;
+                    sends++;
+                    if(ret != sizeof(SendPacketRequest)) {
+                        errors++;
+                        return 1;
+                    }
+                    last_seq = req->seq;
+                    SendPacketResponse* resp = (SendPacketResponse*)txbuf;
+                    for(int k = 0; k < MAX_STEPGEN; k++) {
+                        stepgen_set_frequency(k, abs(req->frequency[k]), req->frequency[k] < 0 ? 0 : 1);
+                    };
+                    resp->response = RESPONSE_ACK;
+                    size = sizeof(SendPacketResponse);
+                }
+                break;
+                case CMD_REQUEST_RECV: {
+                    //printf("recv\n");
+                    if(ret != sizeof(RecvPacketRequest)) {
+                        errors++;
+                        return 1;
+                    }
+                    RecvPacketResponse* resp = (RecvPacketResponse*)txbuf;
+                    resp->response = RESPONSE_DATA;
+                    for(int k = 0; k < MAX_STEPGEN;k ++)
+                        resp->position_feedback[k] = stepgen_get_step_count(k);
+                    resp->inputs = 0;
+                    size = sizeof(RecvPacketResponse);
+                }
+                break;
+                default:
+                errors++;
+                return 0;
+            }
+            // printf("sending response %d\n", size);
+            //size = (uint16_t) ret;
+            sentsize = 0;
+            while (sentsize != size) {
+                ret = sendto(socket_number, txbuf + sentsize, size - sentsize, destip, destport);
+                if (ret < 0) {
+                    return ret;
+                }
+                sentsize += ret; // Don't care SOCKERR_BUSY, because it is zero.
+            }
+        }
+        break;
+    case SOCK_CLOSED:
+        printf("Opening UDP socket #%d\r\n",socket_number);
+        if ((ret = socket(socket_number, Sn_MR_UDP, port, 0x00)) != socket_number) {
+            return ret;
+        }
+        break;
+    default :
+        break;
+    }
+    return 1;
+}
+
+void wizserver() {
+
+    int retval = 0;
+
+
+
+
+    //stdio_init_all();
+    printf("waiting for network to settle.\n");
+    sleep_ms(1000);
+    printf("initializing network...\n");
+    wizchip_spi_initialize();
+    wizchip_cris_initialize();
+
+    wizchip_reset();
+    wizchip_initialize();
+    wizchip_check();
+    network_initialize(g_net_info);
+    printf("  done.\n");
+
+    print_network_information(g_net_info);
+
+    uint64_t last_timestamp_us = 0;
+
+    while (1) {
+        /* TCP server loopback test */
+        if ((retval = loopback_udps(SOCKET_LOOPBACK, g_ethernet_buf, PORT_LOOPBACK)) < 0) {
+            printf(" Loopback error : %d\n", retval);
+
+            while (1)
+                ;
+        }
+        uint64_t current_timestamp_us = time_us_64();
+        if(current_timestamp_us  - last_timestamp_us > 1000000) {
+            int steps[MAX_STEPGEN];
+            printf("errors %d sends %d last_seq %d", errors, sends, last_seq);
+            for(int k=0;k<MAX_STEPGEN;k++) {
+                steps[k] = stepgen_get_step_count(k);
+                printf(" %d", steps[k]);
+            }
+            printf("\n");
+            last_timestamp_us = current_timestamp_us;
+        }
+
+    }
+
+    while(1) {
+        printf("Tick\n");
+        sleep_ms(1000);
+    }
+}
 
 int main() {
     timer_hw->dbgpause = 0;
@@ -33,21 +235,24 @@ int main() {
     stdio_uart_init_full(uart1, 115200, 20, 21);//   uart_inst_t *uart, uint baud_rate, int tx_pin, int rx_pin);
 
 
-    //uart_init(uart0, 115200);
+    //stepgen_init();
+    multicore_launch_core1 (stepgen_init);
 
-    stepgen_init();
+    wizserver();
 
     
-    
+    /*
     printf("Stepper motor controller started!\n");
     
     uint32_t loop_count = 0;
     
     //stepper_set_params(pio0, sm2, 100, 1);
-    int freqs[] = {500,10000,100000,1000000};
+    int freqs[] = {0,0,0,0};
     int directions[] = {1,1,1,1};
     int delay = 0;
     stepgen_set_frequency(0, freqs[0], directions[1]);
+
+
     // stepper_set_params(pio0, sm, freqs[0], directions[0]);
     // stepper_set_params(pio0, sm2, freqs[1], directions[1]);
     // stepper_set_params(pio0, sm3, freqs[2], directions[2]);
@@ -107,6 +312,7 @@ int main() {
         sleep_ms(100);
         loop_count++;
     }
+        */
     
     return 0;
 }

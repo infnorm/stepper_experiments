@@ -12,19 +12,21 @@ enum class State {
 };
 
 constexpr int max_steppers = 4;
-constexpr int cpu_threshold_low = 1000;
-constexpr int cpu_threshold_high = 2000;
+constexpr int cpu_threshold_low = 100000;
+constexpr int cpu_threshold_high = 200000;
 
-#define STEP_PIN 2       // GPIO pin for STEP signal
-#define DIR_PIN 3        // GPIO pin for DIR signal (controlled by PIO side-set)
-#define STEP2_PIN 4       // GPIO pin for STEP signal
-#define DIR2_PIN 5        // GPIO pin for DIR signal (controlled by PIO side-set)
-#define STEP3_PIN 6       // GPIO pin for STEP signal
-#define DIR3_PIN 7        // GPIO pin for DIR signal (controlled by PIO side-set)
-#define STEP4_PIN 8       // GPIO pin for STEP signal
-#define DIR4_PIN 9        // GPIO pin for DIR signal (controlled by PIO side-set)
-#define DEBUG_PIN 10      // GPIO pin for debugging timer update
+#define STEP_PIN 17       // GPIO pin for STEP signal
+#define DIR_PIN 9        // GPIO pin for DIR signal (controlled by PIO side-set)
+#define STEP2_PIN 18       // GPIO pin for STEP signal
+#define DIR2_PIN 10        // GPIO pin for DIR signal (controlled by PIO side-set)
+#define STEP3_PIN 19       // GPIO pin for STEP signal
+#define DIR3_PIN 11       // GPIO pin for DIR signal (controlled by PIO side-set)
+#define STEP4_PIN 27       // GPIO pin for STEP signal
+#define DIR4_PIN 12        // GPIO pin for DIR signal (controlled by PIO side-set)
+#define DEBUG_PIN 6      // GPIO pin for debugging timer update
 
+
+// PINS!
 
 namespace {
 void stepgen_update();
@@ -37,6 +39,8 @@ const char* state_to_name(State state) {
     }
     return "UNKNOWN";
 }
+
+static_assert(sizeof(int) == sizeof(int32_t));
 
 State state[max_steppers];
 int sm[max_steppers];
@@ -91,12 +95,27 @@ void stepgen_init() {
     // Setup a timer interrupt that calls update() at cpu_update_rate
     // Using hardware alarm for periodic interrupt
     /**/
+    /*
     add_repeating_timer_us(-75, [](struct repeating_timer *t) -> bool {
         stepgen_update();
         return true; // Keep repeating
     }, NULL, &update_timer);
     printf("  done steppers!\n");
     
+    */
+
+    
+    uint64_t last_timestamp_us = time_us_64();
+
+    while(1) {
+        uint64_t t = time_us_64();
+        if(t - last_timestamp_us > 20) {
+            last_timestamp_us = t;
+            stepgen_update();
+        }
+        
+    }
+
 }
 
 
