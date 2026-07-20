@@ -44,7 +44,7 @@ add_subdirectory(${CMAKE_SOURCE_DIR}/port)
 # BUILD BINARY 
 # Add executable
 add_executable(stepper_example
-    stepper_example.c
+    stepper_example.cpp
     stepgen.cpp
 )
 

@@ -1,0 +1,29 @@
+loadrt rpstep_driver
+#loadrt threads name1=test-thread period1=10000000
+loadrt threads name1=test-thread period1=1000000
+#loadrt __test-thread  (not loaded by loadrt, no args saved)
+# pin aliases
+# param aliases
+# signals
+# nets
+# parameter values
+setp rpstep.rt_recv.tmax            0
+setp rpstep.rt_send.tmax            0
+setp rpstep.rt_update_frequencies.tmax        33999
+setp rpstep.stepgen.0.accel-max            0
+setp rpstep.stepgen.0.steps-per-unit            1
+setp rpstep.stepgen.0.velocity-max            0
+setp rpstep.stepgen.0.deadband            3
+setp rpstep.stepgen.0.position-gain            90
+setp rpstep.stepgen.0.steps-per-unit    10000
+setp rpstep.stepgen.1.accel-max            0
+setp rpstep.stepgen.1.steps-per-unit            1
+setp rpstep.stepgen.1.velocity-max            0
+setp rpstep.stepgen.1.deadband            3
+setp test-thread.tmax        33999
+# realtime thread/function links
+addf rpstep.rt_recv test-thread
+addf rpstep.rt_update_frequencies test-thread
+addf rpstep.rt_send test-thread
+
+start

@@ -1,0 +1,18 @@
+halcompile: Build, compile, and install LinuxCNC HAL components
+
+Usage:
+           halcompile [--compile|--preprocess|--document|--view-doc] compfile...
+    [sudo] halcompile [--install|--install-doc] compfile...
+           halcompile --compile --userspace cfile...
+    [sudo] halcompile --install --userspace cfile...
+    [sudo] halcompile --install --userspace pyfile...
+           halcompile --print-modinc
+
+Option to set maximum 'personalities' items:
+    --personalities=integer_value   (default is 64)
+
+Options to add compile and link flags (only for userspace, only for .c files)
+    --extra-compile-args="-I/usr/include/..."
+    --extra-link-args="-l..."
+
+

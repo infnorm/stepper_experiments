@@ -14,12 +14,16 @@
 #include <stdio.h>
 
 
+// these are apparently C headers
+extern "C"  {
 #include "port_common.h"
 #include "wizchip_conf.h"
 #include "wizchip_spi.h"
-
 #include "socket.h"
 #include "wizchip_conf.h"
+}
+
+#include <cmath>
 
 //#include "loopback.h"
 
@@ -89,12 +93,20 @@ typedef struct {
     uint32_t inputs;
 } RecvPacketResponse;
 
-static char txbuf[1024];
+static uint8_t txbuf[1024];
 static int sends = 0;
+static int last_sends = 0;
 static int errors = 0;
 static uint32_t last_seq  =0;
 
-int32_t loopback_udps(uint8_t socket_number, uint8_t* rxbuf, uint16_t port) {
+static int32_t min_freq = 1<<30;
+static int32_t max_freq = 0;
+
+// Watchdog of last us 
+uint64_t last_recv_us = time_us_64();  // Watchdog: last packet receive time
+
+
+int32_t loopback_udps(uint8_t socket_number, uint8_t* rxbuf, uint16_t port, uint64_t timestamp) {
     int32_t  ret;
     uint16_t size, sentsize;
     uint8_t  destip[4];
@@ -112,7 +124,7 @@ int32_t loopback_udps(uint8_t socket_number, uint8_t* rxbuf, uint16_t port) {
                 return ret;
             }
             // printf("recvfrom %d\n", ret);
-            int32_t cmd = *((int32_t*)rxbuf);
+            uint32_t cmd = *((uint32_t*)rxbuf);
             uint16_t size = 0;
             switch(cmd) {
                 case CMD_REQUEST_SEND: {
@@ -124,9 +136,19 @@ int32_t loopback_udps(uint8_t socket_number, uint8_t* rxbuf, uint16_t port) {
                         return 1;
                     }
                     last_seq = req->seq;
+                    last_recv_us = timestamp;  // Feed watchdog on packet receive
+
+                    // Check high bit of outputs for reset signal
+                    if(req->outputs & 0x80000000) {
+                        stepgen_reset();
+                    }
+
                     SendPacketResponse* resp = (SendPacketResponse*)txbuf;
                     for(int k = 0; k < MAX_STEPGEN; k++) {
-                        stepgen_set_frequency(k, abs(req->frequency[k]), req->frequency[k] < 0 ? 0 : 1);
+                        int32_t req_freq = std::abs(req->frequency[k]);
+                        min_freq = std::min(min_freq, req_freq);
+                        max_freq = std::max(max_freq, req_freq);
+                        stepgen_set_frequency(k, req_freq, req->frequency[k] < 0 ? 0 : 1);
                     };
                     resp->response = RESPONSE_ACK;
                     size = sizeof(SendPacketResponse);
@@ -199,23 +221,30 @@ void wizserver() {
     uint64_t last_timestamp_us = 0;
 
     while (1) {
+        uint64_t current_timestamp_us = time_us_64();
         /* TCP server loopback test */
-        if ((retval = loopback_udps(SOCKET_LOOPBACK, g_ethernet_buf, PORT_LOOPBACK)) < 0) {
+        if ((retval = loopback_udps(SOCKET_LOOPBACK, g_ethernet_buf, PORT_LOOPBACK, current_timestamp_us)) < 0) {
             printf(" Loopback error : %d\n", retval);
 
             while (1)
                 ;
         }
-        uint64_t current_timestamp_us = time_us_64();
+        // Watchdog check: if no packets for 10ms, zero all frequencies
+        if(current_timestamp_us - last_recv_us > 10000) {
+            for(int k = 0; k < MAX_STEPGEN; k++) {
+                stepgen_set_frequency(k, 0, 1);
+            }
+        }
         if(current_timestamp_us  - last_timestamp_us > 1000000) {
             int steps[MAX_STEPGEN];
-            printf("errors %d sends %d last_seq %d", errors, sends, last_seq);
+            printf("errors %d sends %d inc_sends %d last_seq %d minmaxfreq %d %d -- ", errors, sends, last_sends-sends,  last_seq, min_freq, max_freq);
             for(int k=0;k<MAX_STEPGEN;k++) {
                 steps[k] = stepgen_get_step_count(k);
                 printf(" %d", steps[k]);
             }
             printf("\n");
             last_timestamp_us = current_timestamp_us;
+            last_sends = sends;
         }
 
     }
