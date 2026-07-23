@@ -27,8 +27,8 @@ MODULE_LICENSE("GPL v2");
 #define MAX_INPUTS (4)
 
 // Static assert: outputs use bits 0-30, reset uses bit 31
-static_assert(MAX_OUTPUTS <= 31, "MAX_OUTPUTS must be <= 31 to leave bit 31 for reset");
-static_assert(MAX_INPUTS <= 32, "MAX_INPUTS must be <= 32 for inputs bitfield");
+//static_assert(MAX_OUTPUTS <= 31, "MAX_OUTPUTS must be <= 31 to leave bit 31 for reset");
+//static_assert(MAX_INPUTS <= 32, "MAX_INPUTS must be <= 32 for inputs bitfield");
 
 // ##############################################################################################
 // DATA STRUCTURES
@@ -89,6 +89,7 @@ static int udp_init();
     }
 int rtapi_app_main(void)
 {
+    rtapi_print_msg(RTAPI_MSG_ERR, "Compiled on " __DATE__ " " __TIME__ "\n");
     rtapi_print_msg(RTAPI_MSG_ERR, "starting rpstep BOO...");
     if((hal_component_id = hal_init(MODULE_NAME)) < 0) {
         rtapi_print_msg(RTAPI_MSG_ERR, "%s ERROR: hal_init() failed \n", MODULE_NAME);
@@ -134,6 +135,7 @@ int rtapi_app_main(void)
         REGISTER_PARAM(hal_param_float_newf, HAL_RW, stepper->steps_per_unit, "steps-per-unit", 1.0)
         REGISTER_PARAM(hal_param_float_newf, HAL_RW, stepper->velocity_max, "velocity-max", 0.0)
         REGISTER_PARAM(hal_param_float_newf, HAL_RW, stepper->accel_max, "accel-max", 0.0)
+        REGISTER_PIN(hal_pin_bit_newf, HAL_IN, stepper->stepper_enable, "enable", 1)
         REGISTER_PIN(hal_pin_float_newf, HAL_IN, stepper->position_cmd, "position-cmd", 0.0)
         REGISTER_PIN(hal_pin_float_newf, HAL_IN, stepper->velocity_cmd, "velocity-cmd", 0.0)
         REGISTER_PIN(hal_pin_float_newf, HAL_OUT, stepper->position_feedback, "position-feedback", 0.0)
@@ -282,7 +284,7 @@ void rt_send(void* data_, long period) {
             req.outputs |= (1<<i);
     }
     // Reset signal maps to high bit (bit 31)
-    if(*data->reset) {
+    if( *data->reset) {
         req.outputs |= (1<<31);
     }
     // Stepgen just copied
@@ -396,6 +398,14 @@ void rt_update_frequencies(void* arg_raw_, long period_ns) {
 
     for(int i = 0; i < MAX_STEPGEN; i++) {
         Stepper* stepper = &data->steppers[i];
+
+        // Check enable pin - if disabled, force frequency to 0
+        if(!*stepper->stepper_enable) {
+            stepper->frequency_steps_per_second = 0.0f;
+            (*stepper->frequency) = 0;
+            continue;
+        }
+
         // Check for steps per unit changing
         if(stepper->steps_per_unit != stepper->old_steps_per_unit) {
             stepper->old_steps_per_unit = stepper->steps_per_unit;

@@ -137,10 +137,6 @@ void stepgen_init() {
 
 }
 
-void stepgen_set_reset(int32_t reset_value) {
-    // Record that we are in reset
-    desired_in_reset = reset_value;
-}
 
 void stepgen_set_frequency(int stepper_index,  int frequency, int direction) {
     // Program changes in frequency unless we are in reset.
@@ -156,6 +152,13 @@ int32_t stepgen_get_step_count(int stepper_index) {
 
 const char* stepgen_get_state(int stepper_index) {
     return state_to_name(state[stepper_index]);
+}
+
+void stepgen_reset(int32_t newval) {
+    if(desired_in_reset == 0 && newval == 1) {
+        printf("Entering reset...");
+    }
+    desired_in_reset = newval;
 }
 
 } // extern "C"
@@ -181,7 +184,7 @@ void stepgen_update() {
 
     // If we are flagged to reset, we go into reset, but if not, then we still may
     // be handling the last reset, so we don't overwrite in_reset
-    if(desired_in_reset) {
+    if(desired_in_reset == 1) {
         in_reset = 1;
     }
 
@@ -269,19 +272,26 @@ void stepgen_update() {
         //printf("Stepgen update loop %d state %s freq %d dir %d\n", k, state_to_name(state[k]), desired_frequencies[k], desired_directions[k]);
     } // for loop
 
-    if(desired_in_reset == 1) {
-        in_reset = 1;
+
+    // Handle the lowering the pulse of software stepping
+    busy_wait_us(5); // This is the pulse width when in software 
+    for(int k=0;k<max_steppers;k++) {
+        if(state[k] == State::SOFTWARE) {
+            pio_sm_exec(pio0, sm[k], pio_encode_nop() |  pio_encode_sideset_opt (1,0));
+        }
     }
 
     if(in_reset == 1) {
+        printf("in reset\n");
         // In reset, we wait for all steppers to be stopped.
         // Then we will wait an addition amount of time, and then reset all counts.
 
         
-        bool all_stopped = false;
+        bool all_stopped = true;
         for(int stepper=0;stepper<max_steppers;stepper++) {
             if(current_frequencies[stepper] != 0) all_stopped = false;
         }
+        printf("al stopped %d -- %d %d %d %d \n", all_stopped ? 1 : 0, current_frequencies[0], current_directions[1], current_directions[2], current_directions[3]);
         if(all_stopped) {
             busy_wait_us(10); //
 
@@ -292,24 +302,17 @@ void stepgen_update() {
             // Reset the pio counts
             for(int stepper=0;stepper<max_steppers;stepper++) {
                 //pio_sm_exec(pio0, sm[stepper], )
+                stepper_counters[stepper] = 0;
                 pio_sm_exec(pio0, sm[stepper], pio_encode_set(pio_y, 0) | pio_encode_sideset_opt(1,0));
             }
 
             in_reset = 0;
+            printf("exiting reset\n");
         }
 
-    } else {
-        // We are not in reset, but we may be in software state. Any stepper that is, needs it's 
-        // step set to zero.
-    
-        busy_wait_us(5); // This is the pulse width when in software 
-        
-        for(int k=0;k<max_steppers;k++) {
-            if(state[k] == State::SOFTWARE) {
-                pio_sm_exec(pio0, sm[k], pio_encode_nop() |  pio_encode_sideset_opt (1,0));
-            }
-        }
-    }
+    } 
+
+
     gpio_put(DEBUG_PIN, 0);  // Set debug pin low when update is done
 }
 

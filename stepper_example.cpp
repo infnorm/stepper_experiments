@@ -139,9 +139,7 @@ int32_t loopback_udps(uint8_t socket_number, uint8_t* rxbuf, uint16_t port, uint
                     last_recv_us = timestamp;  // Feed watchdog on packet receive
 
                     // Check high bit of outputs for reset signal
-                    if(req->outputs & 0x80000000) {
-                        stepgen_reset();
-                    }
+                    stepgen_reset((req->outputs & 0x80000000)  != 0);
 
                     SendPacketResponse* resp = (SendPacketResponse*)txbuf;
                     for(int k = 0; k < MAX_STEPGEN; k++) {
@@ -165,6 +163,18 @@ int32_t loopback_udps(uint8_t socket_number, uint8_t* rxbuf, uint16_t port, uint
                     for(int k = 0; k < MAX_STEPGEN;k ++)
                         resp->position_feedback[k] = stepgen_get_step_count(k);
                     resp->inputs = 0;
+                    int32_t pos0 = resp->position_feedback[0];
+                    int32_t pos1 = resp->position_feedback[1];
+
+                    // Input 0: stepper 0 position > threshold (7.9 * 10204.08 ≈ 80612 steps)
+                    if(pos0 > (int32_t)(7.0 * 10204.08)) {
+                        resp->inputs |= (1 << 0);
+                    }
+
+                    // Input 1: stepper 1 position > threshold (2.875 * 10204.08 ≈ 29336 steps)
+                    if(pos1 > (int32_t)(2.5 * 10204.08)) {
+                        resp->inputs |= (1 << 1);
+                    }
                     size = sizeof(RecvPacketResponse);
                 }
                 break;
