@@ -63,6 +63,7 @@ typedef struct {
     hal_bit_t* inputs[MAX_INPUTS];
     hal_bit_t* outputs[MAX_OUTPUTS];
     hal_bit_t* reset;  // Reset signal - maps to high bit of outputs
+    hal_bit_t* estop;  // Estop state - set when RESPONSE_ESTOP received
 } Data;
 
 static Data* data;
@@ -164,6 +165,9 @@ int rtapi_app_main(void)
     ret = hal_pin_bit_newf(HAL_IN, &data->reset, hal_component_id, "%s.reset", MODULE_PREFIX);
     *data->reset = 0;
     CHECK_RETVAL("register reset pin");
+    ret = hal_pin_bit_newf(HAL_OUT, &data->estop, hal_component_id, "%s.estop", MODULE_PREFIX);
+    *data->estop = 0;
+    CHECK_RETVAL("register estop pin");
     #undef REGISTER_PIN
     #undef REGISTER_PARAM
 
@@ -299,9 +303,13 @@ void rt_send(void* data_, long period) {
         switch(response.response) {
             case RESPONSE_DATA:
             case RESPONSE_ACK:
+                *data->estop = 0;  // Clear estop on successful communication
                 break;
-            case RESPONSE_ESTOP: 
+            case RESPONSE_ESTOP:
                 rtapi_print_msg(RTAPI_MSG_ERR, "Received estop from %s", MODULE_NAME);
+                *data->estop = 1;
+                *data->status = 0;
+                break;
             default:
                 *data->status = 0;
                 break;
@@ -338,9 +346,13 @@ void rt_recv(void* data_, long period) {
             case RESPONSE_DATA:
                 install_data(data, &response);
             case RESPONSE_ACK:
+                *data->estop = 0;  // Clear estop on successful communication
                 break;
             case RESPONSE_ESTOP:
             	rtapi_print_msg(RTAPI_MSG_ERR, "Received estop from %s", MODULE_NAME);
+                *data->estop = 1;
+                *data->status = 0;
+                break;
             default:
                 *data->status = 0;
                 break;

@@ -38,6 +38,8 @@ extern "C"  {
 // #define STEP4_PIN 8       // GPIO pin for STEP signal
 // #define DIR4_PIN 9        // GPIO pin for DIR signal (controlled by PIO side-set)
 
+#define ESTOP_PIN 4       // GPIO pin for hardware estop input (active-low)
+
 // PIO instance
  
 /* Socket & PORT */
@@ -102,8 +104,13 @@ static uint32_t last_seq  =0;
 static int32_t min_freq = 1<<30;
 static int32_t max_freq = 0;
 
-// Watchdog of last us 
+// Watchdog of last us
 uint64_t last_recv_us = time_us_64();  // Watchdog: last packet receive time
+
+// Estop state
+static bool in_estop = false;
+static uint64_t estop_entered_us = 0;
+#define ESTOP_COOLDOWN_MS 100  // Min time before auto-recovery
 
 
 int32_t loopback_udps(uint8_t socket_number, uint8_t* rxbuf, uint16_t port, uint64_t timestamp) {
@@ -111,7 +118,29 @@ int32_t loopback_udps(uint8_t socket_number, uint8_t* rxbuf, uint16_t port, uint
     uint16_t size, sentsize;
     uint8_t  destip[4];
     uint16_t destport;
-    
+
+    // Check estop conditions before processing
+    static uint32_t errors_at_last_check = 0;
+    static uint64_t last_error_check_us = 0;
+
+    // Check error rate every 100ms
+    if(timestamp - last_error_check_us > 100000) {
+        float error_rate = (float)(errors - errors_at_last_check) / (float)(sends - last_sends);
+        errors_at_last_check = errors;
+        last_error_check_us = timestamp;
+
+        // Estop if error rate exceeds 10%
+        if(error_rate > 0.1 && (sends - last_sends) > 10) {
+            in_estop = true;
+            estop_entered_us = timestamp;
+        }
+    }
+    // Check hardware estop (active-low)
+    if(gpio_get(ESTOP_PIN) == 0) {
+        in_estop = true;
+        estop_entered_us = timestamp;
+    }
+
     switch (getSn_SR(socket_number)) {
     case SOCK_UDP :
         if ((size = getSn_RX_RSR(socket_number)) > 0) {
@@ -141,6 +170,11 @@ int32_t loopback_udps(uint8_t socket_number, uint8_t* rxbuf, uint16_t port, uint
                     // Check high bit of outputs for reset signal
                     stepgen_reset((req->outputs & 0x80000000)  != 0);
 
+                    // Clear estop on explicit reset from driver
+                    if(req->outputs & 0x80000000) {
+                        in_estop = false;
+                    }
+
                     SendPacketResponse* resp = (SendPacketResponse*)txbuf;
                     for(int k = 0; k < MAX_STEPGEN; k++) {
                         int32_t req_freq = std::abs(req->frequency[k]);
@@ -148,7 +182,11 @@ int32_t loopback_udps(uint8_t socket_number, uint8_t* rxbuf, uint16_t port, uint
                         max_freq = std::max(max_freq, req_freq);
                         stepgen_set_frequency(k, req_freq, req->frequency[k] < 0 ? 0 : 1);
                     };
-                    resp->response = RESPONSE_ACK;
+                    if(in_estop) {
+                        resp->response = RESPONSE_ESTOP;
+                    } else {
+                        resp->response = RESPONSE_ACK;
+                    }
                     size = sizeof(SendPacketResponse);
                 }
                 break;
@@ -159,9 +197,15 @@ int32_t loopback_udps(uint8_t socket_number, uint8_t* rxbuf, uint16_t port, uint
                         return 1;
                     }
                     RecvPacketResponse* resp = (RecvPacketResponse*)txbuf;
-                    resp->response = RESPONSE_DATA;
+                    if(in_estop) {
+                        resp->response = RESPONSE_ESTOP;
+                    } else {
+                        resp->response = RESPONSE_DATA;
+                    }
                     for(int k = 0; k < MAX_STEPGEN;k ++)
                         resp->position_feedback[k] = stepgen_get_step_count(k);
+
+                    // Position-based inputs
                     resp->inputs = 0;
                     int32_t pos0 = resp->position_feedback[0];
                     int32_t pos1 = resp->position_feedback[1];
@@ -180,7 +224,11 @@ int32_t loopback_udps(uint8_t socket_number, uint8_t* rxbuf, uint16_t port, uint
                 break;
                 default:
                 errors++;
-                return 0;
+                // Still need to send something, but this shouldn't happen
+                SendPacketResponse* resp = (SendPacketResponse*)txbuf;
+                resp->response = in_estop ? RESPONSE_ESTOP : RESPONSE_ACK;
+                size = sizeof(SendPacketResponse);
+                break;
             }
             // printf("sending response %d\n", size);
             //size = (uint16_t) ret;
@@ -245,9 +293,26 @@ void wizserver() {
                 stepgen_set_frequency(k, 0, 1);
             }
         }
+
+        // Estop auto-recovery: clear if conditions are good and cooldown elapsed
+        if(in_estop) {
+            bool hardware_ok = gpio_get(ESTOP_PIN) != 0;  // Pin high = OK
+            bool error_rate_ok = true;
+            // Check error rate again
+            if(sends - last_sends > 10) {
+                float error_rate = (float)(errors - errors_at_last_check) / (float)(sends - last_sends);
+                error_rate_ok = error_rate <= 0.1;
+            }
+            bool cooldown_ok = (current_timestamp_us - estop_entered_us) > (ESTOP_COOLDOWN_MS * 1000);
+
+            if(hardware_ok && error_rate_ok && cooldown_ok) {
+                in_estop = false;  // Auto-recover
+            }
+        }
+
         if(current_timestamp_us  - last_timestamp_us > 1000000) {
             int steps[MAX_STEPGEN];
-            printf("errors %d sends %d inc_sends %d last_seq %d minmaxfreq %d %d -- ", errors, sends, last_sends-sends,  last_seq, min_freq, max_freq);
+            printf("estop=%d errors %d sends %d inc_sends %d last_seq %d minmaxfreq %d %d -- ", in_estop ? 1 : 0, errors, sends, last_sends-sends,  last_seq, min_freq, max_freq);
             for(int k=0;k<MAX_STEPGEN;k++) {
                 steps[k] = stepgen_get_step_count(k);
                 printf(" %d", steps[k]);
@@ -273,6 +338,10 @@ int main() {
     //setup_default_uart(); // uart0, 9600);
     stdio_uart_init_full(uart1, 115200, 20, 21);//   uart_inst_t *uart, uint baud_rate, int tx_pin, int rx_pin);
 
+    // Initialize hardware estop input
+    gpio_init(ESTOP_PIN);
+    gpio_set_dir(ESTOP_PIN, GPIO_IN);
+    gpio_pull_up(ESTOP_PIN);  // Active-low with pullup
 
     //stepgen_init();
     multicore_launch_core1 (stepgen_init);
